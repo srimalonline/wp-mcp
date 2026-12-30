@@ -2,68 +2,85 @@
 
 ![wp-mcp](assets/thumbnail.png)
 
-MCP server that turns Claude Code into a full WordPress operator — content, media,
-plugins, themes, and **direct theme-file editing** — on any site, including shared
-hosting with no SSH/WP-CLI.
+Look after WordPress sites from Claude Code, or any MCP client, on ordinary shared
+hosting: no SSH, no WP-CLI. Edit content and theme files, and run **updates that
+back up first, check the site after each step, and undo themselves if it breaks**.
+
+> **Using 1.0?** Update every connected site with `wp_connector_update`. 1.0 left
+> backup files where a browser could read them. See the [changelog](CHANGELOG.md).
 
 ## How it works
 
-Two halves:
+- **The connector** (`wp-mcp-connector.zip`): a small WordPress plugin, installed
+  once per site. It issues the token and does the work on the server.
+- **The MCP server** (`server.mjs`): runs on your computer and talks to the
+  connector and to WordPress's own REST API.
 
-- **`bridge/wp-mcp-connector.zip`** — a small WordPress plugin you upload once per
-  site. It provides the token-based connection, file endpoints (scoped to
-  `wp-content`), a plugin/theme installer, and a standalone `rescue.php` that can
-  restore a backup even when a broken PHP edit has taken the site down.
-- **`server.mjs`** — the MCP server registered in Claude Code. It talks to the
-  plugin plus WordPress's core REST API.
-
-### Connection lifecycle (the whole security model)
-
-1. Upload `wp-mcp-connector.zip` on the site (Plugins → Add New → Upload) and activate it.
-2. wp-admin → **Settings → WP MCP** → *Generate token* (pick expiry: 1h / 8h / 24h / 7d).
-   The token is shown **once**. A new token replaces any previous one.
-3. Tell Claude: `connect to https://example.com with token wpmcp_xxx, call it "clientx"`.
-4. Work: edit theme files, install plugins, write posts, whatever.
-5. Say `disconnect from clientx` — the token is revoked on the site and forgotten locally.
-6. Next session: generate a fresh token, reconnect.
-
-No standing credentials live anywhere. `sites.json` (gitignored, chmod 600) holds
-only the currently connected sites.
-
-## Setup (one time, on this Mac)
+## Set up
 
 ```sh
-cd ~/mcp/wp-mcp && npm install
-claude mcp add --scope user wordpress -- node ~/mcp/wp-mcp/server.mjs
+git clone https://github.com/srimalonline/wp-mcp.git
+cd wp-mcp && npm install
+claude mcp add --scope user wordpress -- node "$PWD/server.mjs"
 ```
+
+Then, for each site:
+
+1. Download `wp-mcp-connector.zip` from [Releases](https://github.com/srimalonline/wp-mcp/releases)
+   and upload it in Plugins → Add New → Upload. Activate it.
+2. Settings → **WP MCP** → *Generate token* (1 hour, 8 hours, 24 hours or 7 days). It is shown once.
+3. Tell Claude: `connect to https://example.com with token wpmcp_xxx, call it "clientx"`.
+4. When finished: `disconnect from clientx`. The token stops working on the site and is removed from your computer.
+
+Needs Node 20+, and on the site WordPress 5.9+ and PHP 7.4+. Tested on WordPress 7.1 and 7.2.
 
 ## Tools
 
 | tool | does |
 |---|---|
-| `wp_connect` / `wp_disconnect` / `wp_sites` | connection lifecycle |
+| `wp_connect` `wp_disconnect` `wp_sites` | connections |
+| `wp_connector_update` | update the connector on a site |
+| `wp_updates` | list waiting core, plugin and theme updates |
+| `wp_upgrade` | back up, update one at a time, check, roll back what breaks |
+| `wp_rollback` | put a plugin or theme back from a saved copy |
+| `wp_backup` | database, plugin or theme: create, list, download, delete |
+| `wp_check` | visit the main pages, fill a test WooCommerce cart, compare with last time |
+| `wp_log` | what was changed through the connection |
 | `wp_content_list/get/create/update/delete` | posts, pages, any custom post type |
-| `wp_media_upload` | local file → media library |
-| `wp_plugins` | list / install (wp.org slug or zip URL) / activate / deactivate / update / delete |
-| `wp_themes` | list / install / activate / delete |
-| `wp_file_list/read/write/delete` | direct files under `wp-content` (themes, plugins, uploads) |
-| `wp_file_restore` | undo a file write from its automatic `.wpmcp-bak` backup — falls back to `rescue.php` if the site is fatally broken |
-| `wp_cache_purge` | purge known page caches (Jetpack Boost, WP Super Cache / W3TC, LiteSpeed) after changes |
-| `wp_api` | raw REST escape hatch (`/wp/v2/settings`, `/wc/v3/orders`, menus, users…) |
+| `wp_media_upload` | a file or a whole folder to the media library |
+| `wp_plugins` `wp_themes` | list, install, activate, delete |
+| `wp_file_list/read/write/delete` | files under `wp-content` |
+| `wp_file_upload` `wp_file_download` | files and folders to and from your computer |
+| `wp_file_versions` `wp_file_restore` | undo, even when the site is down |
+| `wp_cache_purge` | clear page caches |
+| `wp_api` | any other REST request (settings, WooCommerce, menus, users) |
 
-## Safety notes
+## What you should know about safety
 
-- Every `wp_file_write` over an existing file first saves `<file>.wpmcp-bak`.
-  If an edit to `functions.php` white-screens the site, `wp_file_restore` still
-  works: `rescue.php` runs without loading WordPress at all.
-- File access is limited to `wp-content`. To allow the whole WP root (e.g.
-  `wp-config.php` edits), add `define('WPMCP_ALLOW_FULL', true);` to wp-config.php.
-- Use HTTPS sites only — the token travels in a header.
-- Some shared hosts strip the `Authorization` header; the server also sends
-  `X-WPMCP-Token`, which survives everywhere tested.
-- On multisite, plugin/theme installs need a super-admin's token.
-- HTML passed to `wp_content_create`/`wp_content_update` is wrapped in a
-  raw-HTML block by default, so WordPress's autop filter can't reformat
-  structured markup (pass `autop_safe: false` to opt out).
-- All requests send a browser-like User-Agent — some shared-host WAFs
-  reject non-browser agents with an opaque 403.
+**A token is administrator access.** Whoever holds it can change files and run code
+on the site until it expires. Keep it short-lived, and disconnect when you finish.
+
+- Tokens are stored hashed on the site. On your computer they sit in `sites.json`
+  (readable only by you, ignored by git) until you disconnect.
+- File access stops at `wp-content`. `define('WPMCP_ALLOW_FULL', true);` in
+  `wp-config.php` opens the whole WordPress folder. Turn it off again afterwards.
+- Backups live in a folder with a random name, outside the public folder when the
+  host allows it, otherwise in `wp-content` with deny rules. nginx ignores
+  those rules, so there the random name is the protection.
+- Database backups contain customer data. Delete them when you no longer need
+  them; Settings → WP MCP lists them and has a button.
+- `rescue.php` can be called without WordPress, so that a crashed site can be
+  repaired. It only puts back saved versions, and only with a live token.
+- Rolling back a plugin restores its files. Database changes made by the newer
+  version stay; the database backup is for that, and restoring it is up to you
+  (phpMyAdmin or your host's import tool).
+- `wp_upgrade` does not roll back WordPress core itself.
+
+## Test
+
+`test/e2e.mjs` runs the whole thing against a throwaway local WordPress, broken
+updates included. See the top of the file.
+
+## Licence
+
+GPL-2.0-or-later.
